@@ -5,7 +5,7 @@
 // Plugin tools that share a name with a built-in tool shadow the built-in:
 // registering `edit` and `read` here overrides the stock versions.
 //
-// The tool logic is the OpenCode v2.0.12 source itself, vendored verbatim into
+// The tool logic is the OpenCode v2.5.1 source itself, vendored verbatim into
 // `src/v2/upstream/` with two small classes of change:
 //   * encoding-aware decode/encode at the I/O boundary (marked
 //     `ENCODING PATCH`),

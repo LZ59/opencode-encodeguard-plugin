@@ -1,23 +1,21 @@
 --- a/file-mutation.ts
 +++ b/file-mutation.ts
-@@ -1,6 +1,5 @@
+@@ -1,11 +1,11 @@
  export * as FileMutation from "./file-mutation.js"
  
--import { makeLocationNode } from "@opencode/util/effect/app-node"
- import { Context, Effect, Layer } from "effect"
+-import { isUtf8 } from "node:buffer"
+-import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
+ import { Context, Effect, Layer, Schema } from "effect"
  import { KeyedMutex } from "./effect/keyed-mutex.js"
  import { FSUtil } from "@opencode/util/fs-util"
-@@ -8,6 +7,8 @@
+ import { Bom } from "@opencode/util/bom"
++// ENCODING PATCH: decode/encode in the file's own charset instead of UTF-8 only.
++import { decodeRaw, encodeFile, isPlausibleText } from "../../encoding.ts"
  import { Environment } from "./environment/index.js"
  import type { Files } from "./environment/index.js"
- import type { FileAccess } from "./file-access.js"
-+// ENCODING PATCH: decode/encode in the file's own charset instead of UTF-8 only.
-+import { decodeRaw, encodeFile } from "../../encoding.ts"
- 
- export type Target = Pick<FileAccess.Target, "absolute" | "resource">
- 
-@@ -43,7 +44,27 @@
- export class Service extends Context.Service<Service, Interface>()("@opencode/FileMutation") {}
+ import { FileAccess } from "./file-access.js"
+@@ -62,14 +62,21 @@
+ }
  
  export const readText = Effect.fn("FileMutation.readText")(function* (files: Files, target: string) {
 -  return Bom.decodeBytes((yield* files.read(target)).bytes)
@@ -25,56 +23,81 @@
 +  // the file's own charset instead; the BOM flag still drives the write-back.
 +  const decoded = decodeRaw((yield* files.read(target)).bytes)
 +  return { bom: decoded.bom, text: decoded.text }
-+})
-+
-+/** ENCODING PATCH: encode text back into the charset already on disk. */
-+export const encodeText = Effect.fn("FileMutation.encodeText")(function* (
-+  files: Files,
-+  target: string,
-+  text: string,
-+) {
-+  // ENCODING PATCH: detect on the whole file, not a 4-byte prefix — an ASCII
-+  // prefix in a GBK file (e.g. `/**\n`) is valid UTF-8 and mis-detects.
-+  const current = yield* files.read(target).pipe(
-+    Effect.map((result) => result.bytes),
-+    Effect.orElseSucceed(() => undefined),
-+  )
-+  const encoding = current === undefined ? "UTF-8" : decodeRaw(current).encoding
-+  const split = Bom.split(text)
-+  return encodeFile(split.text, split.bom, encoding)
  })
  
- export const syncTextBom = Effect.fn("FileMutation.syncTextBom")(function* (
-@@ -63,7 +84,7 @@
-  * Mutation locking is process-local and serializes cooperating OpenCode
-  * changes; external writes can still race.
-  */
+-/** Read text that will be rewritten. Decoding replaces invalid bytes with U+FFFD, so such files are refused. */
++/** Read text that will be rewritten. ENCODING PATCH: non-UTF-8 text stays editable in its own charset. */
+ export const readEditableText = Effect.fn("FileMutation.readEditableText")(function* (files: Files, target: string) {
+   const bytes = (yield* files.read(target)).bytes
+-  if (!isUtf8(bytes)) return yield* new InvalidUtf8Error({ path: target })
+-  return Bom.decodeBytes(bytes)
++  const decoded = decodeRaw(bytes)
++  // Binary (NUL-bearing, non-UTF-16/32) and implausible decodes are refused,
++  // matching upstream's "rewriting would corrupt it" intent.
++  if (decoded.text.includes("\u0000") || (decoded.encoding !== "Binary" && !isPlausibleText(decoded.text)))
++    return yield* new InvalidUtf8Error({ path: target })
++  return { bom: decoded.bom, text: decoded.text }
+ })
+ 
+ export const readOptionalText = Effect.fn("FileMutation.readOptionalText")(function* (files: Files, target: string) {
+@@ -88,25 +95,13 @@
+ })
+ 
+ /** Share transaction locks across Location graphs within the same host. */
+-class TransactionLocks extends Context.Service<TransactionLocks, KeyedMutex.KeyedMutex<string>>()(
+-  "@opencode/FileMutation.TransactionLocks",
+-) {}
+-
+-const transactionLocksNode = makeGlobalNode({
+-  service: TransactionLocks,
+-  layer: Layer.effect(TransactionLocks, KeyedMutex.make<string>()),
+-  deps: [],
+-})
+-
+-/**
+- * Mutation locking is host-local and serializes cooperating OpenCode
+- * changes; external writes can still race.
+- */
 -const layer = Layer.effect(
 +export const layer = Layer.effect(
    Service,
    Effect.gen(function* () {
-     const environment = yield* Environment.Service
-@@ -91,9 +112,14 @@
-             Effect.as(true),
-             Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-           )
-+          // ENCODING PATCH: re-encode into the charset already on disk instead
-+          // of forcing UTF-8. `content` may carry a leading U+FEFF (edit.ts
-+          // runs Bom.join first); that flag selects the target BOM bytes.
-           yield* environment.files.write(
+     const access = yield* FileAccess.Service
+-    const transactionLocks = yield* TransactionLocks
++    // Shim: upstream resolves a global `TransactionLocks` node; this plugin
++    // builds a single service graph, so one process-local mutex is enough.
++    const transactionLocks = KeyedMutex.makeUnsafe<string>()
+     const locks = KeyedMutex.makeUnsafe<string>()
+     const withLock: Interface["withLock"] = (targets) => (effect) =>
+       Effect.gen(function* () {
+@@ -161,16 +156,19 @@
+       withTargetLock(input.target)(
+         Effect.gen(function* () {
+           const next = Bom.split(input.content)
++          // ENCODING PATCH: read the whole file so the charset is detected on
++          // all of it, then encode the new text back into that charset.
+           const current = yield* input.target.environment.files
+-            .read(input.target.absolute, { offset: 0, length: 3 })
++            .read(input.target.absolute)
+             .pipe(
+               Effect.map((result) => result.bytes),
+               Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+             )
+-          const bom = Boolean(current && Bom.has(current)) || next.bom
++          const detected = current === undefined ? undefined : decodeRaw(current)
++          const bom = detected?.bom === true || next.bom
+           yield* input.target.environment.files.write(
              input.target.absolute,
--            typeof input.content === "string" ? new TextEncoder().encode(input.content) : input.content,
-+            typeof input.content === "string"
-+              ? yield* encodeText(environment.files, input.target.absolute, input.content)
-+              : input.content,
+-            new TextEncoder().encode(Bom.join(next.text, bom)),
++            encodeFile(next.text, bom, detected?.encoding ?? "UTF-8"),
            )
-           return writeResult(input.target, existed)
+           return { ...writeResult(input.target, current !== undefined), bom }
          }),
-@@ -121,8 +147,6 @@
+@@ -181,8 +179,6 @@
    }),
  )
  
--export const node = makeLocationNode({ service: Service, layer, deps: [Environment.node] })
+-export const node = makeLocationNode({ service: Service, layer, deps: [FileAccess.node, transactionLocksNode] })
 -
  /**
   * Deferred until the corresponding integrations exist.

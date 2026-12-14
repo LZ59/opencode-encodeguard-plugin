@@ -7,22 +7,22 @@
  import { FSUtil } from "@opencode/util/fs-util"
  import { Global } from "@opencode/util/global"
  import { Array, Context, Effect, Layer, Schema } from "effect"
-@@ -84,7 +83,7 @@
-   source: { type: "tool" as const, messageID: context.messageID, id: context.id },
- })
+@@ -137,7 +136,7 @@
+ 
+ const slash = (value: string) => value.replaceAll("\\", "/")
  
 -const layer = Layer.effect(
 +export const layer = Layer.effect(
    Service,
    Effect.gen(function* () {
-     const { files } = yield* Environment.Service
-@@ -163,9 +162,3 @@
-     return Service.of({ resolve, authorizeExternal, authorizeRead })
+     const environment = yield* Environment.Service
+@@ -450,9 +449,3 @@
+     return Service.of({ locate, resolve, authorizeExternal, authorizeRead })
    }),
  )
 -
 -export const node = makeLocationNode({
 -  service: Service,
 -  layer,
--  deps: [Environment.node, Location.node, Permission.node],
+-  deps: [Environment.node, Environments.node, Flag.node, Location.node, Permission.node],
 -})

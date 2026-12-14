@@ -1,12 +1,89 @@
 --- a/environment/index.ts
 +++ b/environment/index.ts
-@@ -15,8 +15,7 @@
- } from "./files.js"
- export { execDefaults } from "./exec-defaults.js"
- export { makeLocalDriver } from "./local.js"
--export { makeMemoryDriver, type MemoryDriver } from "./memory.js"
--export { type Interface, node, Service } from "./environment.js"
-+export { type Interface, Service } from "./environment.js"
+@@ -1,11 +1,8 @@
+ export * as Environment from "./index.js"
  
- import type { Driver } from "./driver.js"
- import { execDefaults } from "./exec-defaults.js"
+ import { ID, localID, Place } from "@opencode/schema/environment"
+-import type { Workspace } from "@opencode/schema/workspace"
+-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+-import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { Global } from "@opencode/util/global"
+-import { Context, Effect, Layer } from "effect"
++import { Context, Effect } from "effect"
+ import { ChildProcessSpawner } from "effect/process"
+ import path from "node:path"
+ import { Location } from "../location.js"
+@@ -27,10 +24,8 @@
+   typeFollowing,
+   WrongKind,
+ } from "./files.js"
+-import { EnvironmentHost } from "./host.js"
+ import { localFiles, makeLocalDriver } from "./local.js"
+ import { makeMemoryDriver, type MemoryDriver } from "./memory.js"
+-import { WorkspaceConnector } from "./workspace-connector.js"
+ 
+ export {
+   type DirEntry,
+@@ -117,11 +112,6 @@
+   }
+ }
+ 
+-/** Bare server Location handle for hosts without a local execution plane (such as workerd). */
+-export const bare = (
+-  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = EnvironmentHost.unavailableSpawner,
+-) => make(localID, { spawner }, { path: path.posix, available: false })
+-
+ /** The computer the server runs on. Runtimes without local execution (such as workerd) construct a bare handle via `bare(...)` instead. */
+ export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+   make(localID, makeLocalDriver(spawner), {
+@@ -131,27 +121,6 @@
+     rg: Effect.succeed("rg"),
+   })
+ 
+-/** A workspace sandbox environment; runs ripgrep through its own spawner and uses POSIX path rules and `sh`. */
+-export const workspace = (id: Workspace.ID, driver: Driver) =>
+-  make(ID.make(id), driver, {
+-    shell: driver.options?.shell ?? "sh",
+-    ...(driver.options && "rg" in driver.options ? {} : { rg: Effect.succeed("rg") }),
+-  })
+-
+-/**
+- * A total environment handle that fails every file and command operation loudly with `cause` instead of
+- * silently falling back to the server host.
+- */
+-export const unavailable = (id: ID, cause: Error): Interface =>
+-  make(
+-    id,
+-    EnvironmentDriver.lazy(Effect.fail(cause), {
+-      module: "Environment",
+-      spawnDescription: cause.message,
+-    }),
+-    { path: path.posix, shell: "sh", available: false },
+-  )
+-
+ /**
+  * A session's own working directory, bound to its environment, provided by the runner around a step.
+  * Absent unless the session sets one, so bare paths and commands stay on the Location's directory.
+@@ -167,22 +136,3 @@
+   const fallback = { absolute: location.directory, environment }
+   return Effect.map(CurrentWorkingDirectory, (cwd) => cwd ?? fallback)
+ })
+-
+-const layer = Layer.effect(
+-  Service,
+-  Effect.gen(function* () {
+-    const host = yield* EnvironmentHost.Service
+-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+-    const location = yield* Location.Service
+-    const connector = yield* WorkspaceConnector.Service
+-    if (!location.workspaceID) return Service.of(host.available ? local(spawner) : bare(spawner))
+-    // An unknown or destroyed placement surfaces on each operation, not here.
+-    return Service.of(workspace(location.workspaceID, yield* connector.connect(location.workspaceID)))
+-  }),
+-)
+-
+-export const node = makeLocationNode({
+-  service: Service,
+-  layer,
+-  deps: [EnvironmentHost.node, CrossSpawnSpawner.node, Location.node, WorkspaceConnector.node],
+-})

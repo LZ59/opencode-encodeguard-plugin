@@ -1,32 +1,24 @@
 --- a/tool/read-filesystem.ts
 +++ b/tool/read-filesystem.ts
-@@ -2,7 +2,6 @@
- 
- import path from "path"
- import { pathToFileURL } from "url"
--import { makeLocationNode } from "@opencode/util/effect/app-node"
- import { Context, Effect, Layer, Schema } from "effect"
- import { lookup } from "mime-types"
- import { Environment } from "../environment/index.js"
-@@ -10,6 +9,8 @@
- import { FileSystem } from "../filesystem.js"
+@@ -8,6 +8,8 @@
+ import type { Files } from "../environment/index.js"
  import { Mime } from "../mime.js"
- import { AbsolutePath, NonNegativeInt, PositiveInt, RelativePath } from "../schema.js"
+ import { AbsolutePath, NonNegativeInt, PositiveInt } from "../schema.js"
 +// ENCODING PATCH: transcode non-UTF-8 text to UTF-8 before upstream's byte paging.
 +import { decodeRaw, detectEncoding, isPlausibleText } from "../../../encoding.ts"
  
  export const MAX_READ_LINES = 2_000
  export const MAX_READ_BYTES = 50 * 1024
-@@ -119,7 +120,7 @@
-   resource: string,
+@@ -115,7 +117,7 @@
    page: PageInput = {},
  ) {
+   const virtual = resource.startsWith("skill://")
 -  const first = yield* files.read(input, { offset: 0, length: FIRST_CHUNK }).pipe(
 +  let first = yield* files.read(input, { offset: 0, length: FIRST_CHUNK }).pipe(
-     Effect.catchTag("Environment.WrongKind", (error) => {
-       if (error.actual !== "directory")
-         return Effect.fail(new PathKindError({ resource, expected: "a file or directory" }))
-@@ -148,6 +149,23 @@
+     Effect.catchTag("Environment.WrongKind", (error) =>
+       Effect.gen(function* () {
+         if (error.actual !== "directory") return yield* new PathKindError({ resource, expected: "a file or directory" })
+@@ -145,6 +147,23 @@
      }
    }
  
@@ -50,17 +42,3 @@
    const paged = first.info.size > MAX_READ_BYTES || page.offset !== undefined || page.limit !== undefined
    if (!paged) {
      if (first.bytes.includes(0)) return yield* new BinaryFileError({ resource })
-@@ -388,7 +406,7 @@
-   }
- }
- 
--const layer = Layer.effect(
-+export const layer = Layer.effect(
-   Service,
-   Effect.gen(function* () {
-     const environment = yield* Environment.Service
-@@ -399,4 +417,3 @@
-   }),
- )
- 
--export const node = makeLocationNode({ service: Service, layer, deps: [Environment.node] })

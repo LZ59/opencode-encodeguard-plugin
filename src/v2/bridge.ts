@@ -18,23 +18,28 @@
 // Everything downstream of step 2 — tool descriptions, input/output shapes,
 // option flags, and the edit/read logic itself — is upstream's code, unmodified.
 
-import { Effect, JsonSchema, Layer, Schema, SchemaRepresentation, type Scope } from "effect"
+import { Effect, JsonSchema, Layer, Schema, type Scope, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import type { Context as EffectContext } from "@opencode/plugin/effect/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import type { ToolEditor } from "@opencode/plugin/effect/tool"
 import type { Plugin } from "@opencode/plugin"
 import { Tool } from "@opencode/schema/tool"
+import { ConfigFlag } from "@opencode/schema/config/flag"
 import { FSUtil } from "@opencode/util/fs-util"
 
 import { Environment } from "./upstream/environment/index.js"
+import { Environments } from "./upstream/environments.js"
+import { FileAccess } from "./upstream/file-access.js"
+import { FileMutation } from "./upstream/file-mutation.js"
+import { FileWrite } from "./upstream/file-write.js"
+import { Flag } from "./upstream/flag.js"
 import { Formatter } from "./upstream/formatter.js"
+import { InstructionDiscovery } from "./upstream/instruction-discovery.js"
 import { Location } from "./upstream/location.js"
 import { Permission } from "./upstream/permission.js"
 import { SessionInstructions } from "./upstream/session/instructions.js"
-import { FileAccess } from "./upstream/file-access.js"
-import { FileMutation } from "./upstream/file-mutation.js"
-import { ReadToolFileSystem } from "./upstream/tool/read-filesystem.js"
+import { Skill } from "./upstream/skill.js"
 import { EditTool } from "./upstream/tool/plugin/edit.js"
 import { ReadTool } from "./upstream/tool/plugin/read.js"
 import { fsUtilLayer } from "./fs-util.ts"
@@ -86,19 +91,28 @@ async function resolveLocation(ctx: Plugin.Context, sessionID: string): Promise<
 // Service graph
 // ---------------------------------------------------------------------------
 
-// `Environment.makeFiles` needs a ChildProcessSpawner for the process-backed
-// defaults, but the local driver overrides every FilesImpl member with raw
-// node:fs, so nothing here ever spawns a process.
+// The local driver overrides every FilesImpl member with raw node:fs, so the
+// spawner is never used by edit/read; it exists because the Driver interface
+// requires one.
 const spawner = ChildProcessSpawner.make(() =>
   Effect.die(new Error("opencode-encodeguard-plugin never spawns child processes")),
 )
 
-const environment = { files: Environment.makeFiles(Environment.makeLocalDriver(spawner)) }
+const environment = Environment.local(spawner)
+
+const environments: Environments.Interface = {
+  get: () => Effect.succeed(environment),
+  // Only reachable with the `machines` flag on, which the Flag shim keeps off.
+  lookup: () => Effect.fail(new Error("machines are not available in this plugin")),
+  has: (id) => Effect.succeed(id === environment.id),
+  availability: () => Effect.succeed({ _tag: "Ready" } as const),
+}
 
 const permission: Permission.Interface = {
   // Gating happens at the catalog level through each tool's
   // `options.permission`; plugin tools cannot reach the host's rule engine.
   assert: () => Effect.void,
+  assertNotDenied: () => Effect.void,
   // No rules to consult, so the miss hint stays off rather than showing file
   // lines that a `read` denial might forbid.
   allows: () => Effect.succeed(false),
@@ -109,16 +123,44 @@ const formatter: Formatter.Interface = {
 }
 
 const sessionInstructions: SessionInstructions.Interface = {
-  load: () => Effect.void,
+  discover: () => Effect.void,
+}
+
+const instructionDiscovery: InstructionDiscovery.Interface = {
+  claude: true,
+}
+
+const skills: Skill.Interface = {
+  get: () => Effect.succeed(undefined),
+  files: () => Effect.succeed(undefined),
+  approval: () => Effect.succeed({ resources: [], save: [] }),
+  read: () =>
+    Effect.fail({ _tag: "Skill.LoadError", message: "skills are not available in this plugin" } as const),
+}
+
+const allFlagsOff = () =>
+  Object.fromEntries(
+    Object.keys(ConfigFlag.registry).map((key) => [key, { enabled: false, source: "default" as const }]),
+  ) as ReturnType<Flag.Interface["current"]>
+
+const flags: Flag.Interface = {
+  current: allFlagsOff,
+  changes: () => Stream.empty,
+  all: Effect.sync(allFlagsOff),
+  enabled: () => Effect.succeed(false),
 }
 
 const base = Layer.mergeAll(
   fsUtilLayer,
   Layer.succeed(Environment.Service, environment),
+  Layer.succeed(Environments.Service, environments),
   Layer.succeed(Location.Service, locationView),
   Layer.succeed(Permission.Service, permission),
   Layer.succeed(Formatter.Service, formatter),
   Layer.succeed(SessionInstructions.Service, sessionInstructions),
+  Layer.succeed(InstructionDiscovery.Service, instructionDiscovery),
+  Layer.succeed(Skill.Service, skills),
+  Layer.succeed(Flag.Service, flags),
 )
 
 // ---------------------------------------------------------------------------
@@ -161,6 +203,10 @@ const toToolContext = (context: ToolContext): Tool.Context => ({
   messageID: context.messageID,
   id: context.id,
   progress: (update) => Effect.promise(() => context.progress(update)),
+  // The vendored tools never call other tools.
+  tool: {
+    call: () => Effect.die(new Error("opencode-encodeguard-plugin tools do not call other tools")),
+  },
 })
 
 /** Runs the upstream Effect plugins and collects what they register. */
@@ -189,12 +235,12 @@ async function capture(): Promise<ReadonlyArray<Tool.Info<any, any>>> {
   await Effect.runPromise(
     Effect.scoped(
       Effect.all([EditTool.Plugin.effect(fake), ReadTool.Plugin.effect(fake)]).pipe(
-        Effect.provide(ReadToolFileSystem.layer),
+        Effect.provide(FileWrite.layer),
         Effect.provide(FileMutation.layer),
         Effect.provide(FileAccess.layer),
         Effect.provide(base),
       ),
-    ),
+    ).pipe(Effect.orDie),
   )
   return captured
 }

@@ -1,7 +1,7 @@
 # vendored upstream tree manifest — consumed by scripts/vendor.sh
 # repo:   https://github.com/sst/opencode
-# tag:    v2.2.5
-# commit: 9bbb8ce18c80f099e0e448775f59d965ead40a21
+# tag:    v2.5.1
+# commit: d98c6c183c72d0f9aa66108721b2a27c04936df2
 #
 # verbatim  copied from packages/core/src as-is; local file must byte-match upstream
 # patched    copied, then scripts/vendor/patches/<path>.patch is applied
@@ -9,24 +9,30 @@
 
 verbatim	effect/keyed-mutex.ts
 verbatim	environment/driver.ts
-shim	environment/environment.ts
 verbatim	environment/exec-defaults.ts
 verbatim	environment/files.ts
 patched	environment/index.ts
 verbatim	environment/local.ts
-patched	file-access.ts
-patched	file-mutation.ts
-shim	filesystem.ts
-shim	formatter.ts
-shim	location.ts
+verbatim	environment/memory.ts
+verbatim	environment/path.ts
 verbatim	mime.ts
-shim	permission.ts
-shim	project.ts
 verbatim	schema.ts
-shim	session/error.ts
-shim	session/instructions.ts
 verbatim	tool/plugin/edit.ts
 verbatim	tool/plugin/file-diff.ts
 verbatim	tool/plugin/read.ts
 patched	tool/read-filesystem.ts
+patched	file-access.ts
+patched	file-mutation.ts
+patched	file-write.ts
+shim	environments.ts
+shim	flag.ts
+shim	formatter.ts
+shim	instruction-discovery.ts
+shim	location.ts
+shim	permission.ts
+shim	project.ts
+shim	session/error.ts
+shim	session/instructions.ts
+shim	skill.ts
 shim	tool.ts
+shim	tool/runtime.ts

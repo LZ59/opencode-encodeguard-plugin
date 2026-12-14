@@ -8,6 +8,7 @@ export * as Permission from "./permission.js"
 import { Context, Effect, Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Permission as PermissionSchema } from "@opencode/schema/permission"
+import type { Tool } from "@opencode/schema/tool"
 
 export { Rule, Ruleset } from "@opencode/schema/permission"
 
@@ -36,8 +37,17 @@ export const AssertInput = Schema.Struct({
 }).annotate({ identifier: "Permission.AssertInput" })
 export type AssertInput = typeof AssertInput.Type
 
+/** The requester fields of a permission request made by a tool call. */
+export const invocation = (context: Pick<Tool.Context, "sessionID" | "agent" | "messageID" | "id">) => ({
+  sessionID: context.sessionID,
+  agent: context.agent,
+  source: { type: "tool" as const, messageID: context.messageID, id: context.id },
+})
+
 export interface Interface {
   readonly assert: (input: AssertInput) => Effect.Effect<void>
+  /** Upstream denies only when a rule says deny; nothing here can, so this passes. */
+  readonly assertNotDenied: (input: AssertInput) => Effect.Effect<void>
   /** Only used by `edit` to decide whether a miss hint may show file lines. */
   readonly allows: (input: AssertInput) => Effect.Effect<boolean>
 }

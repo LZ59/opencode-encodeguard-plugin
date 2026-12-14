@@ -172,11 +172,9 @@ check("read accepts limit=2000", validate(byName.read, { path: "x", limit: 2000 
 // (the cap moved to runtime `Math.min(limit, MAX_READ_LINES)`), so the schema
 // now admits an over-limit value instead of rejecting it.
 check("read schema admits limit=3000", validate(byName.read, { path: "x", limit: 3000 }))
-check(
-  "read rejects offset=-1",
-  !validate(byName.read, { path: "x", offset: -1 }),
-  issues(byName.read, { path: "x", offset: -1 }),
-)
+// v2.5.1's `offset` is a plain Int: a negative offset means "tail of the file",
+// so the schema admits it and the runtime returns the last page.
+check("read schema admits offset=-1", validate(byName.read, { path: "x", offset: -1 }))
 check("edit accepts required", validate(byName.edit, { path: "a", oldString: "b", newString: "c" }))
 check("edit rejects missing newString", !validate(byName.edit, { path: "a", oldString: "b" }))
 check("read input has no $ref", !JSON.stringify(byName.read.input).includes("$ref"), JSON.stringify(byName.read.input))
@@ -221,12 +219,13 @@ check(
   `ok=${readClamp.ok} numbered-lines=${clampLines} tail=${JSON.stringify(clampText.slice(-70))}`,
 )
 
-// Upstream (v2.0.13+) appends the file's line count to this message.
+// v2.5.1 returns the file's tail for an offset past the end and says so in the
+// content header instead of failing.
 const readBadOffset = await callTool(byName.read, { path: gbkPath, offset: 9999 })
 check(
-  "read out-of-range offset reports the line count",
-  !readBadOffset.ok && /out of range for this file \(3 lines\)/.test(readBadOffset.message ?? ""),
-  readBadOffset.message,
+  "read out-of-range offset returns the tail",
+  readBadOffset.ok && /offset 9999 is past the end; the file has 3 lines/.test(textPage(readBadOffset) ?? ""),
+  textPage(readBadOffset),
 )
 
 const readBin = await callTool(byName.read, { path: binPath })
